@@ -11,25 +11,35 @@
 : ${ZSH_WORKTREE_PREVIEW='git -C {} log --oneline -5 2>/dev/null'}
 
 # List worktree paths, one per line. Public so it can be reused.
+# Return 1 outside a repository, 2 if the listing or its parser failed.
 worktree_list() {
   command git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
-  local wt_dir
-  while IFS= read -r wt_dir; do
+  local listing wt_dir
+  # A partial list could look like a single worktree and trigger an automatic cd.
+  listing="$(
+    command git worktree list --porcelain 2>/dev/null | awk '
+      function emit() { if (path != "" && !skip) print path; path = ""; skip = 0 }
+      /^worktree / { path = substr($0, 10) }
+      /^bare$/ || /^prunable( |$)/ { skip = 1 }
+      /^$/ { emit() }
+      END { emit() }
+    '
+    [[ "${(j: :)pipestatus[@]}" == '0 0' ]]
+  )" || return 2
+  for wt_dir in "${(@f)listing}"; do
     [[ -d "$wt_dir" ]] && print -r -- "$wt_dir"
-  done < <(command git worktree list --porcelain 2>/dev/null | awk '
-    function emit() { if (path != "" && !skip) print path; path = ""; skip = 0 }
-    /^worktree / { path = substr($0, 10) }
-    /^bare$/ || /^prunable( |$)/ { skip = 1 }
-    /^$/ { emit() }
-    END { emit() }
-  ')
+  done
   return 0
 }
 
 wtree() {
   local -a dirs
   dirs=("${(@f)$(worktree_list)}") || {
-    print -u2 "wtree: not inside a git repository"
+    if (( $? == 1 )); then
+      print -u2 "wtree: not inside a git repository"
+    else
+      print -u2 "wtree: failed to list worktrees"
+    fi
     return 1
   }
 

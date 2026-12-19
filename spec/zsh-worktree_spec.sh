@@ -45,6 +45,77 @@ EOF
     hash -r
   }
 
+  Describe 'worktree discovery'
+    # Restrict PATH inside each probe so even a system fzf cannot run.
+    discovery_fixture() {
+      mkdir -p "$TMPROOT/bin" "$TMPROOT/one" "$TMPROOT/two"
+      export DISCOVERY_ROOT="$TMPROOT" LIST_RC="$2"
+      : > "$TMPROOT/records"
+      if (( $1 >= 1 )); then printf 'worktree %s\n\n' "$TMPROOT/one" >> "$TMPROOT/records"; fi
+      if (( $1 >= 2 )); then printf 'worktree %s\n\n' "$TMPROOT/two" >> "$TMPROOT/records"; fi
+      cat > "$TMPROOT/bin/git" <<'EOF'
+#!/bin/sh
+case "$1" in
+  rev-parse) exit 0 ;;
+  worktree) /bin/cat "$DISCOVERY_ROOT/records"; exit "$LIST_RC" ;;
+  *) exit 127 ;;
+esac
+EOF
+      if [[ "$3" == awk ]]; then
+        printf '%s\n' '#!/bin/sh' '/bin/cat >/dev/null' 'echo "$DISCOVERY_ROOT/one"' 'exit 3' > "$TMPROOT/bin/awk"
+        chmod +x "$TMPROOT/bin/awk" || return
+      else
+        ln -s "$(command -v awk)" "$TMPROOT/bin/awk" || return
+      fi
+      if [[ "$3" == fzf ]]; then
+        printf '%s\n' '#!/bin/sh' ': > "$DISCOVERY_ROOT/picked"' > "$TMPROOT/bin/fzf"
+        chmod +x "$TMPROOT/bin/fzf" || return
+      fi
+      chmod +x "$TMPROOT/bin/git"
+    }
+
+    failed_discovery() {
+      discovery_fixture "$@" || return
+      local PATH="$TMPROOT/bin" start="$PWD" rc=0
+      local initial_pipefail=${options[pipefail]-}
+      worktree_list > "$TMPROOT/out" || rc=$?
+      print -r -- "list=$rc"
+      rc=0
+      wtree </dev/null || rc=$?
+      print -r -- "wtree=$rc"
+      [[ ! -s "$TMPROOT/out" && ${options[pipefail]-} == "$initial_pipefail" &&
+         "$PWD" == "$start" && ! -e "$TMPROOT/picked" ]]
+    }
+
+    It 'distinguishes an empty successful listing from failure'
+      run_it() {
+        discovery_fixture 0 0 none || return
+        local PATH="$TMPROOT/bin"
+        worktree_list || return 2
+        wtree
+      }
+      When call run_it
+      The status should equal 1
+      The output should equal ''
+      The stderr should equal 'wtree: no worktrees found'
+    End
+
+    Parameters
+      0 128 none
+      1 128 none
+      2 128 none
+      2 128 fzf
+      1 0 awk
+    End
+    It "rejects incomplete discovery ($1 records, git $2, $3)"
+      When call failed_discovery "$@"
+      The status should be success
+      The output should equal "list=2
+wtree=1"
+      The stderr should equal 'wtree: failed to list worktrees'
+    End
+  End
+
   Describe 'worktree_list'
     It 'fails outside a git repository'
       run_it() { builtin cd "$TMPROOT"; worktree_list; }
@@ -163,7 +234,8 @@ EOF
         mkdir -p "$TMPROOT/repo" && builtin cd "$TMPROOT/repo"
         git init -q
         git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-        git worktree add -q "$TMPROOT/wt feature" -b feature
+        local target="$TMPROOT/wt 'feature' [*]\\n"
+        git worktree add -q "$target" -b feature
         fake_fzf_from_input
         setopt localoptions shwordsplit
         wtree || return
@@ -171,7 +243,7 @@ EOF
       }
       When call run_it
       The status should be success
-      The output should equal "$TMPROOT/wt feature"
+      The output should equal "$TMPROOT/wt 'feature' [*]\\n"
     End
 
     It 'stays put when the picker is cancelled'
